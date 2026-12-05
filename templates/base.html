@@ -70,6 +70,59 @@
         outline: none;
       }
 
+      .nav-links a[aria-current="page"] {
+        background: rgba(79, 70, 229, 0.22);
+        border: 1px solid rgba(165, 180, 252, 0.35);
+        color: #E0E7FF;
+        font-weight: 650;
+      }
+
+      .sidebar-section {
+        margin-top: 1.75rem;
+        padding-top: 1.25rem;
+        border-top: 1px solid var(--border);
+      }
+
+      .sidebar-heading {
+        margin: 0 0 0.6rem;
+        color: var(--muted);
+        font-size: 0.75rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .recent-sessions {
+        display: grid;
+        gap: 0.45rem;
+        padding: 0;
+        margin: 0;
+        list-style: none;
+      }
+
+      .recent-sessions a {
+        display: block;
+        padding: 0.5rem 0.65rem;
+        border: 1px solid transparent;
+        border-radius: 0.5rem;
+        color: var(--text);
+        font-size: 0.86rem;
+        text-decoration: none;
+      }
+
+      .recent-sessions a:hover,
+      .recent-sessions a:focus-visible {
+        border-color: var(--border);
+        background: var(--surface-raised);
+        outline: none;
+      }
+
+      .recent-sessions small {
+        display: block;
+        color: var(--muted);
+        font-size: 0.75rem;
+      }
+
       main {
         width: 100%;
         max-width: 1100px;
@@ -143,6 +196,24 @@
       }
 
       button:hover { background: var(--accent-hover); }
+      .btn-secondary {
+        border: 1px solid var(--border);
+        background: var(--surface-raised);
+        color: var(--text);
+      }
+      .btn-secondary:hover { background: #1F293D; }
+      .btn-compact { min-height: 2.2rem; padding: 0.35rem 0.75rem; font-size: 0.88rem; }
+      .voice-tab {
+        border: 1px solid var(--border);
+        background: var(--background);
+        color: var(--muted);
+      }
+      .voice-tab:hover { background: var(--surface-raised); color: var(--text); }
+      .voice-tab[aria-selected="true"] {
+        border-color: var(--accent-hover);
+        background: var(--accent);
+        color: #FFFFFF;
+      }
       button:focus-visible, select:focus-visible, input:focus-visible {
         outline: 2px solid #A5B4FC;
         outline-offset: 3px;
@@ -192,6 +263,92 @@
         color: var(--text);
       }
 
+      .drop-zone {
+        position: relative;
+        display: grid;
+        gap: 0.35rem;
+        padding: 1.5rem 1.25rem;
+        border: 2px dashed #4B5563;
+        border-radius: 0.75rem;
+        background: var(--background);
+        text-align: center;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+      .drop-zone.is-dragover,
+      .drop-zone:focus-within {
+        border-color: var(--accent-hover);
+        background: rgba(79, 70, 229, 0.08);
+      }
+      .drop-zone-input {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        padding: 0;
+        border: 0;
+        opacity: 0;
+        cursor: pointer;
+      }
+      .drop-zone-title { font-weight: 650; }
+      .drop-zone-meta { color: var(--muted); font-size: 0.9rem; }
+
+      .stand-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.65rem;
+        align-items: center;
+      }
+      .stand-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem 1.15rem;
+        margin: 0.85rem 0;
+        padding: 0.75rem 0.9rem;
+        border: 1px solid var(--border);
+        border-radius: 0.65rem;
+        background: var(--background);
+      }
+      .toolbar-group {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.45rem;
+      }
+      .compact-input {
+        width: 4.4rem;
+        min-height: 2.2rem;
+        padding: 0.3rem 0.5rem;
+        border: 1px solid var(--border);
+        border-radius: 0.45rem;
+        background: var(--surface);
+        color: var(--text);
+        font: inherit;
+      }
+      .scrubber-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 0.85rem;
+        margin: 0.75rem 0 1rem;
+      }
+      .scrubber-range { width: 100%; cursor: pointer; }
+      .scrubber-time {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        font-size: 0.88rem;
+        white-space: nowrap;
+      }
+      .warning-item-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin: 0.45rem 0;
+      }
+      .warning-item-actions { display: inline-flex; gap: 0.35rem; }
+
       button:disabled { cursor: wait; opacity: 0.7; }
 
       .upload-progress[open] { display: grid; gap: 0.75rem; }
@@ -230,14 +387,15 @@
       .score-canvas svg { display: block; }
       .timeline-cursor {
         position: absolute;
+        left: 0;
+        top: 0;
         z-index: 2;
-        top: 24px;
         width: 2px;
         height: 118px;
         background: #EF4444;
-        opacity: 0.8;
+        opacity: 0.85;
         pointer-events: none;
-        transform: translateX(-1px);
+        will-change: transform;
       }
       .timeline-cursor[hidden] { display: none; }
       .score-warning-note { fill: var(--warning) !important; }
@@ -287,6 +445,29 @@
         .nav-links a { padding: 0.55rem; text-align: center; }
         main { padding: 1.5rem 1rem; }
       }
+
+      @media print {
+        :root { color-scheme: light; }
+        body { background: #FFFFFF; color: #111827; }
+        .sidebar,
+        .stand-controls,
+        .stand-toolbar,
+        .stand-actions,
+        .scrubber-row,
+        .range-summary,
+        .warning,
+        .notice,
+        .timeline-cursor { display: none !important; }
+        .app-shell { display: block; }
+        main { max-width: none; padding: 0; }
+        .card { border: 0; background: #FFFFFF; padding: 0; }
+        .score-viewport {
+          max-height: none;
+          overflow: visible;
+          border: 0;
+          background: #FFFFFF;
+        }
+      }
     </style>
   </head>
   <body>
@@ -294,10 +475,25 @@
       <aside class="sidebar">
         <p class="brand"><strong>Saxophone Copilot</strong></p>
         <nav class="nav-links" aria-label="Main navigation">
-          <a href="{{ url_for('dashboard') }}">Dashboard</a>
-          <a href="{{ url_for('upload') }}">Upload</a>
-          <a href="{{ url_for('session_view', session_id=demo_session_id) }}">Demo Stand</a>
+          <a href="{{ url_for('dashboard') }}" {% if request.endpoint == 'dashboard' %}aria-current="page"{% endif %}>Dashboard</a>
+          <a href="{{ url_for('upload') }}" {% if request.endpoint == 'upload' %}aria-current="page"{% endif %}>Upload</a>
+          <a href="{{ url_for('session_view', session_id=demo_session_id) }}" {% if request.endpoint == 'session_view' and request.view_args.get('session_id') == demo_session_id %}aria-current="page"{% endif %}>Demo Stand</a>
         </nav>
+        {% if recent_sessions %}
+          <section class="sidebar-section" aria-label="Recent sessions">
+            <h2 class="sidebar-heading">Recent sessions</h2>
+            <ul class="recent-sessions">
+              {% for recent in recent_sessions %}
+                <li>
+                  <a href="{{ url_for('session_view', session_id=recent.id) }}" {% if request.endpoint == 'session_view' and request.view_args.get('session_id') == recent.id %}aria-current="page"{% endif %}>
+                    <span>{{ recent.title }}</span>
+                    <small>{{ recent.horn_type }} · {{ recent.time_signature }} · {{ recent.bpm | round(0) | int }} BPM</small>
+                  </a>
+                </li>
+              {% endfor %}
+            </ul>
+          </section>
+        {% endif %}
       </aside>
       <main id="main-content">
         {% block content %}{% endblock %}

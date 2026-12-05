@@ -10,9 +10,21 @@ class Config:
     DEFAULT_BPM = 120.0
     MINIMUM_FREQUENCY_HZ = 80.0
     MAXIMUM_FREQUENCY_HZ = 3500.0
-    ONSET_THRESHOLD = float(os.environ.get("ONSET_THRESHOLD", "0.5"))
-    FRAME_THRESHOLD = float(os.environ.get("FRAME_THRESHOLD", "0.3"))
-    MINIMUM_NOTE_LENGTH_MS = float(os.environ.get("MINIMUM_NOTE_LENGTH_MS", "127.7"))
+    ONSET_THRESHOLD = (
+        float(os.environ["ONSET_THRESHOLD"])
+        if os.environ.get("ONSET_THRESHOLD")
+        else None
+    )
+    FRAME_THRESHOLD = (
+        float(os.environ["FRAME_THRESHOLD"])
+        if os.environ.get("FRAME_THRESHOLD")
+        else None
+    )
+    MINIMUM_NOTE_LENGTH_MS = (
+        float(os.environ["MINIMUM_NOTE_LENGTH_MS"])
+        if os.environ.get("MINIMUM_NOTE_LENGTH_MS")
+        else None
+    )
     MAX_CACHE_ITEMS = int(os.environ.get("MAX_CACHE_ITEMS", "30"))
     SUPPORTED_TIME_SIGNATURES = ("4/4", "3/4", "6/8")
     SESSION_COOKIE_HTTPONLY = True

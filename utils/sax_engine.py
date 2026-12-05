@@ -51,6 +51,7 @@ def process_melody_data(
     enforce_range: bool = True,
     quantization_grid: str = "eighth",
     time_signature: str = "4/4",
+    global_octave_shift: int | None = None,
 ) -> dict[str, Any]:
     """Transpose and quantize notes, optionally applying saxophone range limits."""
     if horn_type not in TRANSPOSITION_SEMITONES:
@@ -88,6 +89,15 @@ def process_melody_data(
     interval = TRANSPOSITION_SEMITONES[horn_type]
     grid_fraction = SIXTEENTH_NOTE if quantization_grid == "sixteenth" else 0.5
     grid_seconds = 60.0 / float(bpm) * grid_fraction
+    quarter_notes_per_measure = {"4/4": 4.0, "3/4": 3.0, "6/8": 3.0}[
+        time_signature
+    ]
+    measure_seconds = 60.0 / float(bpm) * quarter_notes_per_measure
+    max_melodic_duration = (
+        measure_seconds * 1.5
+        if enforce_range
+        else float("inf")
+    )
     validated_events: list[dict[str, Any]] = []
 
     for index, event in enumerate(note_events):
@@ -128,8 +138,32 @@ def process_melody_data(
             }
         )
 
-    measure_beats = 4.0 if time_signature == "4/4" else 3.0
-    measure_seconds = 60.0 / float(bpm) * measure_beats
+    active_global_shift = 0
+    if global_octave_shift is not None:
+        if isinstance(global_octave_shift, bool) or not isinstance(global_octave_shift, int):
+            raise TypeError("global_octave_shift must be an integer or None.")
+        active_global_shift = global_octave_shift
+    elif enforce_range and validated_events:
+        all_transposed = [item["pitch"] + interval for item in validated_events]
+        out_of_range = sum(
+            pitch < lowest_pitch or pitch > highest_pitch
+            for pitch in all_transposed
+        )
+        if out_of_range / len(all_transposed) > 0.30:
+            center_pitch = 0.5 * (lowest_pitch + highest_pitch)
+            active_global_shift = min(
+                (-2, -1, 0, 1, 2),
+                key=lambda k: (
+                    sum(
+                        (pitch + 12 * k) < lowest_pitch
+                        or (pitch + 12 * k) > highest_pitch
+                        for pitch in all_transposed
+                    ),
+                    abs(k),
+                    sum(abs((pitch + 12 * k) - center_pitch) for pitch in all_transposed),
+                ),
+            )
+
     phrases = _group_phrases(validated_events, measure_seconds)
     processed_notes: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -140,21 +174,22 @@ def process_melody_data(
 
     for phrase_index, phrase in enumerate(phrases):
         transposed = [item["pitch"] + interval for item in phrase]
+        base_shifted = [pitch + 12 * active_global_shift for pitch in transposed]
         isolated_indices: set[int] = set()
         phrase_shift_up = False
         phrase_shift_down = False
         phrase_up_octaves = 0
         phrase_down_octaves = 0
-        pitches = list(transposed)
+        pitches = list(base_shifted)
         if enforce_range:
-            low_note_count = sum(pitch < lowest_pitch for pitch in transposed)
-            phrase_shift_up = low_note_count / len(transposed) > 0.3
+            low_note_count = sum(pitch < lowest_pitch for pitch in base_shifted)
+            phrase_shift_up = low_note_count / len(base_shifted) > 0.3
             phrase_up_octaves = (
-                max(1, math.ceil((lowest_pitch - min(transposed)) / 12))
+                max(1, math.ceil((lowest_pitch - min(base_shifted)) / 12))
                 if phrase_shift_up
                 else 0
             )
-            pitches = [pitch + 12 * phrase_up_octaves for pitch in transposed]
+            pitches = [pitch + 12 * phrase_up_octaves for pitch in base_shifted]
             if not phrase_shift_up:
                 for note_index, pitch in enumerate(pitches):
                     if pitch < lowest_pitch:
@@ -172,9 +207,10 @@ def process_melody_data(
             if phrase_shift_down:
                 pitches = [pitch - 12 * phrase_down_octaves for pitch in pitches]
 
-        if phrase_shift_up:
+        net_phrase_octaves = active_global_shift + phrase_up_octaves - phrase_down_octaves
+        if net_phrase_octaves > 0:
             phrase_shifts_up += 1
-        if phrase_shift_down:
+        elif net_phrase_octaves < 0:
             phrase_shifts_down += 1
 
         for note_index, item in enumerate(phrase):
@@ -185,21 +221,21 @@ def process_melody_data(
             shifted_up = adjusted_pitch > transposed_pitch
             shifted_down = adjusted_pitch < transposed_pitch
             isolated_shift = note_index in isolated_indices
-            phrase_note_shifted_up = phrase_up_octaves > 0
-            phrase_note_shifted_down = phrase_down_octaves > 0
+            phrase_note_shifted_up = net_phrase_octaves > 0
+            phrase_note_shifted_down = net_phrase_octaves < 0
             note_id = str(event.get("id", item["index"]))
             if shifted_up or shifted_down:
                 if phrase_note_shifted_up:
                     warning_type = "phrase_shifted_up"
                     message = (
                         f"Phrase {phrase_index + 1} was moved up "
-                        f"{phrase_up_octaves} octave(s) to fit the selected range."
+                        f"{net_phrase_octaves} octave(s) to fit the selected range."
                     )
                 elif phrase_note_shifted_down:
                     warning_type = "phrase_shifted_down"
                     message = (
                         f"Phrase {phrase_index + 1} was moved down "
-                        f"{phrase_down_octaves} octave(s) to fit the selected range."
+                        f"{abs(net_phrase_octaves)} octave(s) to fit the selected range."
                     )
                 else:
                     warning_type = "isolated_shift"
@@ -220,8 +256,22 @@ def process_melody_data(
                 octave_shifts += 1
             isolated_shifts += int(isolated_shift)
 
-            processed_note = dict(event)
-            processed_note.update(
+            quantized_duration = max(
+                grid_seconds,
+                _quantize(item["duration"], grid_seconds),
+            )
+            duration_chunks = [quantized_duration]
+            if quantized_duration > max_melodic_duration:
+                duration_chunks = []
+                remaining = quantized_duration
+                while remaining > max_melodic_duration:
+                    duration_chunks.append(round(max_melodic_duration, 6))
+                    remaining -= max_melodic_duration
+                if remaining >= grid_seconds - 1e-6:
+                    duration_chunks.append(round(remaining, 6))
+            for chunk_index, chunk_duration in enumerate(duration_chunks):
+                processed_note = dict(event)
+                processed_note.update(
                 {
                     "id": note_id,
                     "pitch": adjusted_pitch,
@@ -229,10 +279,7 @@ def process_melody_data(
                     "transposed_pitch": transposed_pitch,
                     "range_adjusted_pitch": adjusted_pitch,
                     "start": _quantize(item["start"], grid_seconds),
-                    "duration": max(
-                        grid_seconds,
-                        _quantize(item["duration"], grid_seconds),
-                    ),
+                    "duration": chunk_duration,
                     "velocity": item["velocity"],
                     "shifted_up": shifted_up,
                     "shifted_down": shifted_down,
@@ -241,8 +288,15 @@ def process_melody_data(
                     "phrase_shifted_down": phrase_note_shifted_down,
                     "phrase_id": str(phrase_index),
                 }
-            )
-            processed_notes.append(processed_note)
+                )
+                if chunk_index > 0:
+                    processed_note["id"] = f"{note_id}@{chunk_index}"
+                    processed_note["start"] = round(
+                        _quantize(item["start"], grid_seconds)
+                        + sum(duration_chunks[:chunk_index]),
+                        6,
+                    )
+                processed_notes.append(processed_note)
 
     return {
         "processed_notes": processed_notes,
@@ -265,4 +319,5 @@ def process_melody_data(
         "warnings": warnings,
         "bpm": float(bpm),
         "time_signature": time_signature,
+        "global_octave_shift": active_global_shift,
     }

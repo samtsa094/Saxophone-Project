@@ -8,7 +8,23 @@
   const warningButton = document.getElementById("range-warning-open");
   const warningDialog = document.getElementById("range-warning-dialog");
   const scoreSummary = document.getElementById("score-summary");
+  const scoreMeterSummary = document.getElementById("score-meter-summary");
   const voiceTabs = [...document.querySelectorAll("[data-track-id]")];
+  const clickModeButton = document.getElementById("click-mode-toggle");
+  const printScoreButton = document.getElementById("print-score");
+  const seekSlider = document.getElementById("playback-seek");
+  const playbackTimeReadout = document.getElementById("playback-time");
+  const bpmInput = document.getElementById("bpm-input");
+  const applyBpmButton = document.getElementById("apply-bpm");
+  const tapTempoButton = document.getElementById("tap-tempo");
+  const standTimeSignature = document.getElementById("stand-time-signature");
+  const songOctaveDownButton = document.getElementById("song-octave-down");
+  const songOctaveUpButton = document.getElementById("song-octave-up");
+  const globalOctaveReadout = document.getElementById("global-octave-readout");
+  const keySignatureReadout = document.getElementById("key-signature-readout");
+  const loopEnabledInput = document.getElementById("loop-enabled");
+  const loopStartMeasureInput = document.getElementById("loop-start-measure");
+  const loopEndMeasureInput = document.getElementById("loop-end-measure");
   let audioContext;
   let scheduledNodes = [];
   let animationFrame = null;
@@ -18,6 +34,67 @@
   let playing = false;
   let lastAutoScrollX = 0;
   let lastAutoScrollRowTop = null;
+  let tapTimestamps = [];
+  let tapApplyTimer = null;
+  window.scoreInteractionMode = "seek";
+
+  function formatClock(seconds) {
+    const safeSeconds = Math.max(0, Math.floor(seconds || 0));
+    const mins = Math.floor(safeSeconds / 60);
+    const secs = safeSeconds % 60;
+    return `${mins}:${String(secs).padStart(2, "0")}`;
+  }
+
+  function syncScrubberUI() {
+    const total = window.scoreRenderData ? Number(window.scoreRenderData.totalDuration || 0) : 0;
+    if (seekSlider) {
+      seekSlider.max = String(Math.max(0.01, total));
+      seekSlider.value = String(Math.min(playbackPosition, total));
+    }
+    if (playbackTimeReadout) {
+      playbackTimeReadout.textContent = `${formatClock(playbackPosition)} / ${formatClock(total)}`;
+    }
+  }
+
+  function getLoopBounds() {
+    const rendered = window.scoreRenderData;
+    if (
+      !loopEnabledInput
+      || !loopEnabledInput.checked
+      || !rendered
+      || !Array.isArray(rendered.measureStartTimes)
+      || rendered.measureStartTimes.length === 0
+    ) {
+      return { enabled: false, start: 0, end: rendered ? rendered.totalDuration : 0 };
+    }
+    const maxMeasure = rendered.measureStartTimes.length;
+    const rawStart = Math.max(1, Math.min(maxMeasure, parseInt(loopStartMeasureInput?.value || "1", 10) || 1));
+    const rawEnd = Math.max(rawStart, Math.min(maxMeasure, parseInt(loopEndMeasureInput?.value || String(maxMeasure), 10) || rawStart));
+    const startInfo = rendered.measureStartTimes[rawStart - 1];
+    const endInfo = rendered.measureStartTimes[rawEnd - 1];
+    return {
+      enabled: true,
+      start: startInfo ? startInfo.start : 0,
+      end: Math.min(rendered.totalDuration, endInfo ? endInfo.end : rendered.totalDuration),
+    };
+  }
+
+  function syncLoopInputs() {
+    const count = window.scoreRenderData && window.scoreRenderData.measureCount
+      ? window.scoreRenderData.measureCount
+      : 1;
+    if (loopStartMeasureInput) {
+      loopStartMeasureInput.max = String(count);
+      const val = Math.max(1, Math.min(count, parseInt(loopStartMeasureInput.value || "1", 10) || 1));
+      loopStartMeasureInput.value = String(val);
+    }
+    if (loopEndMeasureInput) {
+      loopEndMeasureInput.max = String(count);
+      const startVal = parseInt(loopStartMeasureInput?.value || "1", 10) || 1;
+      const defaultEnd = Math.min(count, Math.max(startVal, parseInt(loopEndMeasureInput.value || String(Math.min(2, count)), 10) || count));
+      loopEndMeasureInput.value = String(defaultEnd);
+    }
+  }
 
   function getAudioContext() {
     if (!audioContext) {
@@ -76,7 +153,10 @@
     if (!metronomeToggle.checked) {
       return;
     }
-    const beatSeconds = window.scoreRenderData.beatSeconds;
+    const beatSeconds = window.scoreRenderData.beatUnitSeconds
+      || window.scoreRenderData.beatSeconds;
+    const beatsPerMeasure = window.scoreRenderData.beatsPerMeasure || 4;
+    const accentBeats = window.scoreRenderData.accentBeats || [0];
     const tolerance = 1e-6;
     const firstBeat = Math.max(
       0,
@@ -93,7 +173,8 @@
         beat * beatSeconds - playbackPosition
       );
       const clickTime = startTime + offset / speed;
-      click.frequency.value = beat % 4 === 0 ? 1200 : 850;
+      const beatInMeasure = beat % beatsPerMeasure;
+      click.frequency.value = accentBeats.includes(beatInMeasure) ? 1200 : 850;
       gain.gain.setValueAtTime(0.08, clickTime);
       gain.gain.exponentialRampToValueAtTime(0.001, clickTime + 0.035);
       click.connect(gain);
@@ -109,20 +190,25 @@
     const speed = Number(tempoSelect.value);
     playbackSpeed = speed;
     const startTime = context.currentTime + 0.04;
+    const loopBounds = getLoopBounds();
+    const effectiveEnd = loopBounds.enabled && loopBounds.end > loopBounds.start
+      ? loopBounds.end
+      : window.scoreRenderData.totalDuration;
     const remaining = window.scoreRenderData.notes.filter(
-      (note) => note.start + note.duration > playbackPosition
+      (note) => note.start + note.duration > playbackPosition && note.start < effectiveEnd
     );
     for (const note of remaining) {
       const offset = Math.max(0, note.start - playbackPosition);
       const elapsedInNote = Math.max(0, playbackPosition - note.start);
-      const duration = Math.max(0.06, note.duration - elapsedInNote) / speed;
+      const maxRemaining = Math.max(0.06, effectiveEnd - Math.max(playbackPosition, note.start));
+      const duration = Math.min(maxRemaining, Math.max(0.06, note.duration - elapsedInNote)) / speed;
       scheduleTone(context, note, startTime + offset / speed, duration);
     }
     scheduleMetronome(
       context,
       startTime,
       playbackPosition,
-      window.scoreRenderData.totalDuration,
+      effectiveEnd,
       speed
     );
     playbackStartTime = startTime - playbackPosition / speed;
@@ -132,10 +218,13 @@
     let activeElement = note ? note.element : null;
     if (note) {
       const activeSegment = (window.scoreRenderData.tiedSegments || []).find(
-        (segment) =>
-          segment.id === note.id
-          && playbackPosition >= segment.start
-          && playbackPosition < segment.start + segment.duration
+        (segment) => {
+          const segStart = typeof segment.segmentStart === "number" ? segment.segmentStart : segment.start;
+          const segDuration = typeof segment.segmentDuration === "number" ? segment.segmentDuration : segment.duration;
+          return segment.id === note.id
+            && playbackPosition >= segStart
+            && playbackPosition < segStart + segDuration;
+        }
       );
       if (activeSegment && activeSegment.element) {
         activeElement = activeSegment.element;
@@ -155,44 +244,96 @@
   }
 
   function positionAt(time) {
-    const notes = window.scoreRenderData.notes;
-    if (notes.length === 0) {
+    const anchors = (
+      window.scoreRenderData.cursorAnchors
+      && window.scoreRenderData.cursorAnchors.length > 0
+    )
+      ? window.scoreRenderData.cursorAnchors
+      : window.scoreRenderData.notes;
+    if (!anchors || anchors.length === 0) {
       return { x: 0, rowTop: 24 };
     }
-    const nextIndex = notes.findIndex((note) => note.start > time);
-    const previous = nextIndex === -1 ? notes[notes.length - 1] : notes[Math.max(0, nextIndex - 1)];
-    const next = nextIndex === -1 ? previous : notes[nextIndex];
-    if (
-      previous === next
-      || next.start <= previous.start
-      || next.rowTop !== previous.rowTop
-    ) {
+    const nextIndex = anchors.findIndex((anchor) => anchor.start > time);
+    const prevIndex = nextIndex === -1 ? anchors.length - 1 : Math.max(0, nextIndex - 1);
+    const previous = anchors[prevIndex];
+    const next = nextIndex === -1 ? null : anchors[nextIndex];
+
+    if (next && next.rowTop === previous.rowTop) {
+      if (next.start <= previous.start) {
+        return { x: previous.x, rowTop: previous.rowTop };
+      }
+      const fraction = Math.max(
+        0,
+        Math.min(1, (time - previous.start) / (next.start - previous.start))
+      );
+      return {
+        x: previous.x + (next.x - previous.x) * fraction,
+        rowTop: previous.rowTop,
+      };
+    }
+
+    const rowEndX = typeof previous.rowEndX === "number"
+      ? Math.max(previous.x, previous.rowEndX)
+      : previous.x;
+    const fallbackEnd = typeof previous.end === "number"
+      ? previous.end
+      : previous.start + (previous.duration || 0);
+    const endTime = next
+      ? next.start
+      : Math.max(fallbackEnd, window.scoreRenderData.totalDuration || 0);
+    if (endTime <= previous.start) {
       return { x: previous.x, rowTop: previous.rowTop };
     }
-    const fraction = Math.max(0, Math.min(1, (time - previous.start) / (next.start - previous.start)));
+    const fraction = Math.max(
+      0,
+      Math.min(1, (time - previous.start) / (endTime - previous.start))
+    );
     return {
-      x: previous.x + (next.x - previous.x) * fraction,
+      x: previous.x + (rowEndX - previous.x) * fraction,
       rowTop: previous.rowTop,
     };
+  }
+
+  function updateCursorForPosition(pos) {
+    if (!window.scoreRenderData || !window.scoreRenderData.notes.length) {
+      return;
+    }
+    const activeNote = window.scoreRenderData.notes.find(
+      (note) => pos >= note.start && pos < note.start + note.duration
+    );
+    setActiveNote(activeNote);
+    const position = positionAt(pos);
+    cursor.style.transform = `translate3d(${position.x - 1}px, ${position.rowTop}px, 0)`;
+    cursor.hidden = false;
+    return position;
   }
 
   function animate() {
     if (!playing) {
       return;
     }
+    const loopBounds = getLoopBounds();
     const currentTime = Math.max(
       0,
       (getAudioContext().currentTime - playbackStartTime) * playbackSpeed
     );
+    if (loopBounds.enabled && loopBounds.end > loopBounds.start && currentTime >= loopBounds.end) {
+      playbackPosition = loopBounds.start;
+      lastAutoScrollX = 0;
+      lastAutoScrollRowTop = null;
+      schedulePlayback(getAudioContext());
+      updateCursorForPosition(playbackPosition);
+      syncScrubberUI();
+      animationFrame = window.requestAnimationFrame(animate);
+      return;
+    }
     playbackPosition = Math.min(currentTime, window.scoreRenderData.totalDuration);
-    const activeNote = window.scoreRenderData.notes.find(
-      (note) => playbackPosition >= note.start && playbackPosition < note.start + note.duration
-    );
-    setActiveNote(activeNote);
-    const position = positionAt(playbackPosition);
-    cursor.style.left = `${position.x}px`;
-    cursor.style.top = `${position.rowTop}px`;
-    cursor.hidden = false;
+    const position = updateCursorForPosition(playbackPosition);
+    syncScrubberUI();
+    if (!position) {
+      stopPlayback(true);
+      return;
+    }
 
     const viewportX = position.x - viewport.scrollLeft;
     const rowChanged = position.rowTop !== lastAutoScrollRowTop;
@@ -220,7 +361,7 @@
         top: needsVerticalScroll
           ? Math.max(0, position.rowTop - viewport.clientHeight * 0.25)
           : viewport.scrollTop,
-        behavior: "smooth",
+        behavior: rowChanged ? "auto" : "smooth",
       });
     }
 
@@ -243,10 +384,30 @@
       cursor.hidden = true;
       setActiveNote(null);
     }
+    syncScrubberUI();
     playButton.textContent = "Play";
     playButton.setAttribute("aria-pressed", "false");
     status.textContent = reset ? "Playback complete." : "Playback paused.";
   }
+
+  window.seekPlaybackTo = (timeSeconds) => {
+    const rendered = window.scoreRenderData;
+    if (!rendered || !rendered.notes.length) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(rendered.totalDuration, Number(timeSeconds) || 0));
+    playbackPosition = clamped;
+    lastAutoScrollX = 0;
+    lastAutoScrollRowTop = null;
+    updateCursorForPosition(clamped);
+    syncScrubberUI();
+    if (playing) {
+      schedulePlayback(getAudioContext());
+      status.textContent = `Jumped to ${formatClock(clamped)}.`;
+    } else {
+      status.textContent = `Cursor positioned at ${formatClock(clamped)}.`;
+    }
+  };
 
   function updateRangeWarnings() {
     if (!globalScoreData || !globalScoreData.processed_notes) {
@@ -292,6 +453,7 @@
     for (const phrase of phraseGroups.values()) {
       warningEntries.push({
         noteId: phrase.noteId,
+        phraseId: phrase.phraseId,
         message:
           `Phrase ${Number(phrase.phraseId) + 1} shifted ${phrase.direction} ` +
           `across ${phrase.count} note${phrase.count === 1 ? "" : "s"}.`,
@@ -318,17 +480,41 @@
       list.hidden = warningEntries.length === 0;
       list.replaceChildren(...warningEntries.map((entry) => {
         const item = document.createElement("li");
-        item.textContent = entry.message;
-        item.tabIndex = 0;
-        item.setAttribute("role", "button");
-        item.title = "Jump to this range adjustment in the score.";
-        item.addEventListener("click", () => focusRangeNote(entry.noteId));
-        item.addEventListener("keydown", (event) => {
+        const row = document.createElement("div");
+        row.className = "warning-item-row";
+
+        const jumpLabel = document.createElement("span");
+        jumpLabel.textContent = entry.message;
+        jumpLabel.tabIndex = 0;
+        jumpLabel.setAttribute("role", "button");
+        jumpLabel.title = "Jump to this range adjustment in the score.";
+        jumpLabel.addEventListener("click", () => focusRangeNote(entry.noteId));
+        jumpLabel.addEventListener("keydown", (event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             focusRangeNote(entry.noteId);
           }
         });
+        row.appendChild(jumpLabel);
+
+        if (entry.phraseId !== undefined && typeof globalSessionId === "string") {
+          const actions = document.createElement("span");
+          actions.className = "warning-item-actions";
+          for (const [label, delta] of [["-1 Oct", -1], ["+1 Oct", 1]]) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn-secondary btn-compact";
+            btn.textContent = label;
+            btn.addEventListener("click", (event) => {
+              event.stopPropagation();
+              adjustScoreOnServer({ phrase_id: entry.phraseId, phrase_octave_delta: delta });
+            });
+            actions.appendChild(btn);
+          }
+          row.appendChild(actions);
+        }
+
+        item.appendChild(row);
         return item;
       }));
     }
@@ -380,9 +566,11 @@
       tab.setAttribute("aria-selected", String(tab.dataset.trackId === trackId));
     });
     scoreSummary.textContent =
-      `${globalScoreData.summary_stats.total_notes} notes · ${globalScoreData.bpm} BPM`;
+      `${globalScoreData.summary_stats.total_notes} notes · ${Math.round(Number(globalScoreData.bpm || 120))} BPM`;
     updateRangeWarnings();
     window.renderSaxophoneScore(globalScoreData, globalGenreStyle);
+    syncLoopInputs();
+    syncScrubberUI();
 
     if (wasPlaying) {
       schedulePlayback(getAudioContext());
@@ -441,6 +629,70 @@
       : `Note ${note.id} restored to MIDI ${note.pitch}.`;
   };
 
+  async function adjustScoreOnServer(payload) {
+    if (typeof globalSessionId !== "string") {
+      return;
+    }
+    const wasPlaying = playing;
+    if (wasPlaying) {
+      stopPlayback(false);
+    }
+    status.textContent = "Updating score...";
+    try {
+      const response = await fetch(`/session/${encodeURIComponent(globalSessionId)}/adjust`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.score_data) {
+        throw new Error(result.error || "Could not update session score.");
+      }
+
+      Object.keys(globalScoreData).forEach((key) => {
+        delete globalScoreData[key];
+      });
+      Object.assign(globalScoreData, result.score_data);
+
+      const bpmRounded = Math.round(Number(globalScoreData.bpm || 120));
+      const meter = globalScoreData.time_signature || "4/4";
+      if (scoreSummary) {
+        scoreSummary.textContent = `${globalScoreData.summary_stats.total_notes} notes · ${bpmRounded} BPM`;
+      }
+      if (scoreMeterSummary) {
+        scoreMeterSummary.textContent = `${meter} · ${bpmRounded} BPM`;
+      }
+      if (bpmInput) {
+        bpmInput.value = String(bpmRounded);
+      }
+      if (standTimeSignature) {
+        standTimeSignature.value = meter;
+      }
+      if (globalOctaveReadout) {
+        const gshift = Number(globalScoreData.global_octave_shift || 0);
+        globalOctaveReadout.textContent = gshift > 0 ? `+${gshift} oct` : `${gshift} oct`;
+      }
+      if (keySignatureReadout) {
+        keySignatureReadout.textContent =
+          globalScoreData.key_signature || "not enough notes to estimate";
+      }
+
+      playbackPosition = 0;
+      lastAutoScrollX = 0;
+      lastAutoScrollRowTop = null;
+      updateRangeWarnings();
+      window.renderSaxophoneScore(globalScoreData, globalGenreStyle);
+      syncLoopInputs();
+      syncScrubberUI();
+      status.textContent = `Updated score (${meter} · ${bpmRounded} BPM).`;
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+
   async function startPlayback() {
     const rendered = window.scoreRenderData;
     if (!rendered || rendered.notes.length === 0) {
@@ -449,7 +701,12 @@
     }
     const context = getAudioContext();
     await context.resume();
-    if (playbackPosition >= rendered.totalDuration) {
+    const loopBounds = getLoopBounds();
+    if (loopBounds.enabled && loopBounds.end > loopBounds.start) {
+      if (playbackPosition < loopBounds.start || playbackPosition >= loopBounds.end) {
+        playbackPosition = loopBounds.start;
+      }
+    } else if (playbackPosition >= rendered.totalDuration) {
       playbackPosition = 0;
     }
     schedulePlayback(context);
@@ -500,6 +757,108 @@
     }
   });
 
+  if (clickModeButton) {
+    clickModeButton.addEventListener("click", () => {
+      const nextMode = window.scoreInteractionMode === "seek" ? "octave" : "seek";
+      window.scoreInteractionMode = nextMode;
+      clickModeButton.setAttribute("aria-pressed", String(nextMode === "octave"));
+      clickModeButton.textContent = nextMode === "seek"
+        ? "Note click: Seek"
+        : "Note click: Toggle octave";
+      status.textContent = nextMode === "seek"
+        ? "Click any note to jump playback cursor (Shift+Click toggles octave)."
+        : "Click any note to shift its octave.";
+    });
+  }
+
+  if (printScoreButton) {
+    printScoreButton.addEventListener("click", () => window.print());
+  }
+
+  if (seekSlider) {
+    seekSlider.addEventListener("input", () => {
+      window.seekPlaybackTo(Number(seekSlider.value));
+    });
+  }
+
+  if (applyBpmButton && bpmInput) {
+    const commitBpm = () => {
+      const parsed = Math.max(40, Math.min(240, Math.round(Number(bpmInput.value) || 120)));
+      bpmInput.value = String(parsed);
+      adjustScoreOnServer({ bpm: parsed });
+    };
+    applyBpmButton.addEventListener("click", commitBpm);
+    bpmInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitBpm();
+      }
+    });
+  }
+
+  if (tapTempoButton && bpmInput) {
+    tapTempoButton.addEventListener("click", () => {
+      const now = performance.now();
+      if (tapTimestamps.length > 0 && now - tapTimestamps[tapTimestamps.length - 1] > 2000) {
+        tapTimestamps = [];
+      }
+      tapTimestamps.push(now);
+      if (tapTimestamps.length > 5) {
+        tapTimestamps.shift();
+      }
+      if (tapTimestamps.length >= 2) {
+        let sumIntervals = 0;
+        for (let idx = 1; idx < tapTimestamps.length; idx += 1) {
+          sumIntervals += tapTimestamps[idx] - tapTimestamps[idx - 1];
+        }
+        const avgMs = sumIntervals / (tapTimestamps.length - 1);
+        const tappedBpm = Math.max(40, Math.min(240, Math.round(60000 / avgMs)));
+        bpmInput.value = String(tappedBpm);
+        status.textContent = `Tapped ${tappedBpm} BPM...`;
+        if (tapApplyTimer) {
+          window.clearTimeout(tapApplyTimer);
+        }
+        tapApplyTimer = window.setTimeout(() => {
+          adjustScoreOnServer({ bpm: tappedBpm });
+        }, 450);
+      } else {
+        status.textContent = "Tap again to set tempo...";
+      }
+    });
+  }
+
+  if (standTimeSignature) {
+    standTimeSignature.addEventListener("change", () => {
+      adjustScoreOnServer({ time_signature: standTimeSignature.value });
+    });
+  }
+
+  if (songOctaveDownButton) {
+    songOctaveDownButton.addEventListener("click", () => {
+      adjustScoreOnServer({ global_octave_delta: -1 });
+    });
+  }
+
+  if (songOctaveUpButton) {
+    songOctaveUpButton.addEventListener("click", () => {
+      adjustScoreOnServer({ global_octave_delta: 1 });
+    });
+  }
+
+  [loopEnabledInput, loopStartMeasureInput, loopEndMeasureInput].forEach((control) => {
+    if (!control) return;
+    control.addEventListener("change", () => {
+      syncLoopInputs();
+      if (playing) {
+        const bounds = getLoopBounds();
+        if (bounds.enabled && (playbackPosition < bounds.start || playbackPosition >= bounds.end)) {
+          playbackPosition = bounds.start;
+        }
+        schedulePlayback(getAudioContext());
+      }
+    });
+  });
+
   voiceTabs.forEach((tab) => {
     tab.addEventListener("click", () => switchVoice(tab.dataset.trackId));
   });
@@ -512,8 +871,12 @@
   });
 
   try {
+    scoreSummary.textContent =
+      `${globalScoreData.summary_stats.total_notes} notes · ${Math.round(Number(globalScoreData.bpm || 120))} BPM`;
     updateRangeWarnings();
     window.renderSaxophoneScore(globalScoreData, globalGenreStyle);
+    syncLoopInputs();
+    syncScrubberUI();
   } catch (error) {
     console.error("Could not render the score:", error);
     status.textContent = error.message;

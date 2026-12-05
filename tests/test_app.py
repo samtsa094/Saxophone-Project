@@ -332,6 +332,128 @@ class ApplicationRoutesTests(unittest.TestCase):
             "development-only-secret-not-for-production",
         )
 
+    def test_slow_tempo_long_lead_notes_are_not_dropped(self) -> None:
+        def slow_transcriber(_path: str, _default_bpm: float, **_kwargs):
+            return (
+                [
+                    {"pitch": 64, "start": 0.0, "duration": 2.0, "velocity": 0.9},
+                    {"pitch": 67, "start": 2.1, "duration": 0.7, "velocity": 0.9},
+                ],
+                100.0,
+                "slow-test",
+                None,
+            )
+
+        self.app.config["AUDIO_TRANSCRIBER"] = slow_transcriber
+        response = self.upload_audio(content=b"slow tempo bytes")
+        task = self.wait_for_task(response.get_json()["status_url"])
+        score_data = self.app.extensions["score_sessions"][task["session_id"]][
+            "score_data"
+        ]
+
+        self.assertEqual(len(score_data["processed_notes"]), 2)
+        self.assertEqual(
+            [note["original_pitch"] for note in score_data["processed_notes"]],
+            [64, 67],
+        )
+
+    def test_cache_key_distinguishes_musical_style(self) -> None:
+        first = self.upload_audio(content=b"style bytes")
+        self.wait_for_task(first.get_json()["status_url"])
+        second = self.client.post(
+            "/upload",
+            data={
+                "audio_file": (BytesIO(b"style bytes"), "piece.wav"),
+                "genre_style": "Pop/Rock",
+                "voice_preference": "lead",
+                "time_signature": "4/4",
+            },
+            content_type="multipart/form-data",
+        )
+        second_task = self.wait_for_task(second.get_json()["status_url"])
+
+        self.assertFalse(second_task["cache_hit"])
+        self.assertEqual(self.transcription_calls, 2)
+
+    def test_sensitivity_field_distinguishes_cache_and_passes_to_transcriber(self) -> None:
+        seen_sensitivities = []
+
+        def tracking_transcriber(_path: str, default_bpm: float, **kwargs):
+            seen_sensitivities.append(kwargs.get("sensitivity"))
+            return (
+                [{"pitch": 60, "start": 0.0, "duration": 0.5, "velocity": 0.8}],
+                default_bpm,
+                "sensitivity-test",
+                None,
+            )
+
+        self.app.config["AUDIO_TRANSCRIBER"] = tracking_transcriber
+        first = self.client.post(
+            "/upload",
+            data={
+                "audio_file": (BytesIO(b"sensitivity bytes"), "piece.wav"),
+                "genre_style": "Classical",
+                "voice_preference": "lead",
+                "time_signature": "4/4",
+                "sensitivity": "simple",
+            },
+            content_type="multipart/form-data",
+        )
+        self.wait_for_task(first.get_json()["status_url"])
+        second = self.client.post(
+            "/upload",
+            data={
+                "audio_file": (BytesIO(b"sensitivity bytes"), "piece.wav"),
+                "genre_style": "Classical",
+                "voice_preference": "lead",
+                "time_signature": "4/4",
+                "sensitivity": "dense",
+            },
+            content_type="multipart/form-data",
+        )
+        second_task = self.wait_for_task(second.get_json()["status_url"])
+
+        self.assertFalse(second_task["cache_hit"])
+        self.assertEqual(seen_sensitivities, ["simple", "dense"])
+
+    def test_sessions_persist_across_app_restarts_and_adjust_updates_score(self) -> None:
+        response = self.upload_audio(content=b"persist bytes")
+        task = self.wait_for_task(response.get_json()["status_url"])
+        session_id = task["session_url"].rsplit("/", 1)[-1]
+
+        adjust = self.client.post(
+            f"/session/{session_id}/adjust",
+            json={
+                "bpm": 144,
+                "time_signature": "3/4",
+                "global_octave_delta": 1,
+            },
+        )
+        self.assertEqual(adjust.status_code, 200)
+        adjusted_score = adjust.get_json()["score_data"]
+        self.assertEqual(adjusted_score["bpm"], 144.0)
+        self.assertEqual(adjusted_score["time_signature"], "3/4")
+        self.assertEqual(adjusted_score["global_octave_shift"], 1)
+        self.assertEqual(adjusted_score["processed_notes"][0]["pitch"], 81)
+
+        restarted = create_app(
+            {
+                "TESTING": True,
+                "SECRET_KEY": "test-secret",
+                "UPLOAD_FOLDER": self.temp_dir.name,
+            }
+        )
+        try:
+            restarted_client = restarted.test_client()
+            stand = restarted_client.get(f"/session/{session_id}")
+            dashboard = restarted_client.get("/")
+            self.assertEqual(stand.status_code, 200)
+            self.assertIn(b"3/4", stand.data)
+            self.assertIn(b"144 BPM", stand.data)
+            self.assertIn(session_id.encode("ascii"), dashboard.data)
+        finally:
+            restarted.extensions["audio_executor"].shutdown(wait=True)
+
 
 if __name__ == "__main__":
     unittest.main()
