@@ -65,11 +65,11 @@ Its raw output was converted into structured note events with:
 
 Additional transcription work included:
 
-- Frequency-bounded inference.
-- Band-pass preprocessing for melodic ranges.
-- Basic Pitch threshold configuration.
-- Style presets for Classical and Pop/Rock material.
-- BPM estimation and correction.
+- Frequency-bounded inference (`80–3500 Hz` default bounds).
+- Stereo center-focus, harmonic, and band-pass preprocessing for melodic ranges.
+- Basic Pitch threshold configuration (`None` by default in `config.py` when unset in env so presets apply).
+- Genre style presets (`Classical`, `Pop/Rock`, `Studio`) and note-detection sensitivity presets (`simple`, `balanced`, `dense`).
+- BPM estimation with onset clustering, chord-jitter filtering, tempo folding, and grid-alignment scoring.
 - Integer or half-BPM tempo normalization.
 - Key-signature estimation.
 - Correlation confidence gating for key signatures.
@@ -155,33 +155,38 @@ Implemented:
 - 4-measure rows in normal desktop layouts.
 - Rest insertion for empty time.
 - Quarter, eighth, half, whole, and dotted rests.
-- Key-signature rendering.
-- Classical legato ties.
+- Key-signature rendering and key-aware accidental spelling (`#`, `b`, `n`) with per-measure tracking.
+- Automatic beat-grouped beaming (`Beam.generateBeams`) for `4/4`, `3/4`, and `6/8`.
+- Classical legato ties (`StaveTie`) and cross-measure phrase slurs (`Vex.Flow.Curve`), with outgoing/incoming cross-row half-ties rather than diagonal cross-row strokes.
+- Measure numbers on every stave (`stave.setMeasure`).
 - Pop/Rock scoop and fall labels.
 - Range-warning amber highlighting.
 - Altissimo highlighting.
 - SVG note identifiers and playback timestamps.
-- Manual octave-toggle controls for range-adjusted lead/harmony notes.
+- Interactive note activation supporting both playback seeking and manual octave-toggle mode.
 - Raw-track removal of octave-toggle controls.
 - Time signatures only on the first measure.
-- Tie and slur boundaries that do not cross staff rows.
-- 4-beat normalization for 4/4 measures.
+- 4-beat normalization for `4/4` measures and corresponding slot totals for `3/4` and `6/8`.
 
 ## Digital Music Stand
 
 The stand now includes:
 
-- Lead, Harmony, and Full Polyphony track tabs.
-- Play/pause transport.
-- Playback speed selection.
+- Active sidebar navigation highlights (`aria-current="page"`) and recent-session links.
+- Distinct active/inactive Lead, Harmony, and Full Polyphony track tabs (`aria-selected`).
+- Play/pause transport, seekable playback progress scrubber, and clock readout.
+- Click-mode toggle (`Seek` vs `Toggle octave`) and keyboard accessible controls.
+- Playback speed selection, live BPM override, Tap Tempo, and live meter switching (`4/4`, `3/4`, `6/8`).
+- Whole-song `-1 Oct` / `+1 Oct` buttons and per-phrase octave shift actions in Range warnings.
+- A–B measure range practice looping and print-ready `@media print` sheet music output.
 - Metronome enablement.
 - Synthesized concert-pitch playback.
-- A moving timeline cursor.
+- A smooth GPU-accelerated (`translate3d`) moving timeline cursor extending across row ends.
 - Current-note highlighting.
-- Horizontal and vertical multi-row auto-scroll.
+- Horizontal and vertical multi-row auto-scroll with instant horizontal snap on row wraps.
 - Range-warning dialog and jump-to-note navigation.
 - Processing details and detected-key summary.
-- Responsive upload and score layouts.
+- Drag-and-drop upload zone and responsive upload/score layouts.
 
 Playback explicitly uses original concert pitches, while the score remains
 written for the selected saxophone.
@@ -208,11 +213,13 @@ Low synthesized notes receive pitch-compensated gain:
 
 The upload workflow now provides:
 
+- Drag-and-drop (`#drop-zone`) and standard file-picker upload with `sensitivity` (`simple`, `balanced`, `dense`), `voice_preference`, `genre_style`, `time_signature`, and stem pre-filter options.
 - Background worker execution.
 - Task polling and progress stages.
-- Session construction and redirect.
+- JSON disk-backed session persistence (`<UPLOAD_FOLDER>/sessions`) alongside recent-session restoration across app restarts.
+- `POST /session/<session_id>/adjust` for persistent live BPM, time signature, whole-song octave, and phrase-level octave re-engraving.
 - MD5-based raw transcription caching.
-- Meter-aware cache hashes.
+- Meter-, style-, and sensitivity-aware cache hashes.
 - Cache eviction for long-running processes.
 - Session and job eviction limits.
 - JSON content-type guards.
@@ -234,12 +241,9 @@ Earlier UI issues addressed include:
 - Metronome tempo drift.
 - Low-note synthesized playback audibility.
 
-## Melody Isolation Limitations and Improvements
+## Melody Isolation Iterations (Earlier Stabilization Phase)
 
-Melody isolation remains an active improvement area because full polyphony
-cannot be converted to a correct monophonic line without source context.
-
-Implemented stabilization includes:
+Before the current time-weighted Viterbi skyline and stereo pre-filtering architecture, early heuristic stabilization established the core guardrails against octave splatter and accompaniment capture:
 
 - Sticky active-voice retention.
 - 12-semitone maximum lead-switch guard.
@@ -256,13 +260,11 @@ Implemented stabilization includes:
 - 7.875-second runaway-segment splitting coverage.
 - Same-pitch fragments are not remerged after abnormal-duration splitting.
 
-The aggressive Viterbi experiment was removed after it over-pruned real lead
-lines and broke the expected test/active-session output.
+An initial overly aggressive Viterbi prototype from that earlier phase was temporarily reverted after it over-pruned valid lead lines, before later being redesigned with time-weighted transition penalties and dynamic local register anchors (`_viterbi_lead_path`) in the upgrade phase below.
 
 ## Runaway-Tie and Rhythm Accuracy Update
 
-A v3.1 project guide was added to document the most recent root cause for
-multi-measure tie chains:
+A v3.1 project guide documented the root cause for multi-measure tie chains:
 
 - Basic Pitch decay/reverb tails can remain above frame thresholds after a
   musical release.
@@ -271,53 +273,42 @@ multi-measure tie chains:
 - Greedy duration chunking can convert a 5–8 second lead event into whole
   notes tied across several measures.
 
-Current duration and contour fixes include:
+Duration and contour fixes implemented in response include:
 
-- Lead source segments are not merged beyond 2 seconds.
+- Lead source segments are not merged beyond 2 seconds (scaled with BPM and protecting deliberate re-articulated repeated notes such as *Jingle Bells*).
 - Abnormally long lead durations are split into bounded fragments.
 - Extracted melody events are clamped to 2 seconds before boundary slicing.
-- Monophonic sax-engine durations are additionally clamped to 1.5 measures.
+- Monophonic sax-engine durations are additionally clamped to 1.5 measures, while slow-tempo sustained lead notes (`> 2.0s`) remain renderable up to `max(2.0, 4 beats)`.
 - Split fragments are protected from re-merging.
-- Adjacent lead pitches must not jump more than 12 semitones.
-- Tessitura remains centered around MIDI 65.
-- Sustained bass and overtone candidates receive lower effective preference.
-
-The observed 81-pitch segment that sustained across measures 2–5 is addressed
-through both extraction-level and sax-engine-level duration clamping. The fix
-is pending reconfirmation on the newest fresh upload; existing sessions retain
-data generated before server changes and must be re-uploaded. Recent browser
-results show that lead selection can still be musically incorrect even after
-the runaway-duration fix, so this area remains under active development.
+- Sustained bass, repeating low-register ostinatos, and overtone ghosts receive lower effective preference.
 
 ## Test Coverage
 
-The project has automated tests for:
+The project has 75 automated `unittest` cases across five modules (`tests/test_app.py`, `tests/test_audio_processor.py`, `tests/test_sax_engine.py`, `tests/test_stem_separator.py`, and `tests/test_voice_extractor.py`), covering:
 
-- Profile and instrument settings.
-- Upload formats and invalid submissions.
-- Background processing.
-- Raw transcription cache reuse.
-- Lead/harmony/raw track construction.
-- MIDI and audio reading.
-- BPM estimation.
-- Key-signature estimation.
-- Saxophone transposition.
-- Range flags and isolated octave shifts.
-- 8th- and 16th-grid quantization.
-- Raw range-bypass behavior.
-- Stem fallback behavior.
-- Ghost-note rejection.
-- Same-pitch gap bridging.
-- Onset clustering.
-- Lead contour and octave-jump protection.
-- 3/4 phrase grouping.
-- Adjacent >12-semitone lead-jump protection.
-- Abnormal 7.875-second lead-duration splitting.
-- Bass and overtone continuity cases.
-- Split-fragment non-remerging.
-- Producer-level 2-second event clamping.
-- Monophonic 1.5-measure duration clamping.
-- Cross-measure tie suppression.
+- Profile and instrument settings (range flags, Low A, Altissimo, validation errors).
+- Upload formats, invalid submissions, background task polling, and disk-backed session persistence across app restarts.
+- Raw transcription cache reuse and cache invalidation across musical style and `sensitivity` (`simple`, `balanced`, `dense`).
+- Live score adjustments via `POST /session/<session_id>/adjust` (BPM, meter, global octave shifts, and phrase-level overrides).
+- Lead, Harmony, and Full Polyphony (Raw) track construction, plus raw range-bypass behavior.
+- MIDI and audio decoding, frequency-weighted note extraction, raw overtone filtering, and genre/sensitivity presets (`Classical`, `Pop/Rock`, `Studio`).
+- BPM estimation (polyphonic chord-jitter clustering, histogram outlier rejection, common tempo normalization) and Krumhansl-Schmuckler key-signature estimation.
+- Saxophone transposition, song-level global octave pre-alignment (`> 30%` out-of-range detection), explicit `global_octave_shift` overrides, and 8th-/16th-grid quantization across `4/4`, `3/4`, and `6/8`.
+- Stereo mid/side center-focus attenuation (`isolate_melodic_stem`) and bandpass/harmonic fallback behavior.
+- Polyphonic melody isolation: Viterbi contour recovery, bass/ostinato suppression, repeating-note separation (*Jingle Bells*), fast high-register leaps (*Rush E*), BPM-scaled clustering, ghost/overtone rejection, runaway-segment splitting, and slow-tempo long-note preservation.
+- Cross-measure tie handling.
+
+## Architecture and Key Modules
+
+- `app.py`: Flask factory (`create_app`), profile session defaults, background `ThreadPoolExecutor` transcription jobs, MD5 transcription cache, JSON session persistence under `<UPLOAD_FOLDER>/sessions`, recent-session context injection, and routes `/`, `/upload`, `/status/<task_id>`, `/session/<session_id>`, and `/session/<session_id>/adjust`.
+- `config.py`: Environment-driven configuration (`Config`) with `MAX_CONTENT_LENGTH` (25 MB), frequency bounds (`80–3500 Hz`), `None`-defaulted detection thresholds so presets apply automatically, supported meters (`4/4`, `3/4`, `6/8`), and cookie settings.
+- `utils/stem_separator.py`: Optional `demucs` (`htdemucs`) integration with stereo mid/side center-focus spectral masking, `librosa.effects.harmonic()` isolation, and 150–3500 Hz Butterworth bandpass fallback (`isolate_melodic_stem`).
+- `utils/audio_processor.py`: Basic Pitch audio inference with frequency-dependent onset weighting (`model_output_to_notes`), `pretty_midi` MIDI parsing, `sensitivity`/`genre_style` threshold scaling, `_filter_raw_audio_artifacts()`, `estimate_bpm()`, and `estimate_key_signature()`.
+- `utils/voice_extractor.py`: `cluster_onsets()`, `_filter_harmonic_overtones()`, `_mark_ostinato_accompaniment()`, `_assign_local_register_anchors()`, and time-weighted `_viterbi_lead_path()` exposed via `extract_monophonic_skyline()`.
+- `utils/sax_engine.py`: Saxophone transposition, global octave pre-alignment, phrase-aware range enforcement, rhythm quantization, and warning summary generation (`process_melody_data`).
+- `static/js/engraver.js`: VexFlow SVG score layout, key-aware spelling/accidentals, automatic beaming, measure numbering, cross-measure slurs/ties, cross-row half-ties, note click handlers, and cursor anchor geometry.
+- `static/js/audio_stand.js`: Web Audio concert-pitch synthesizer, beat-aligned metronome, pitch-compensated low-note gain, GPU `translate3d` cursor tracking, seek scrubber, A–B measure looping, Tap Tempo, and `/adjust` synchronization.
+- `templates/`: Jinja2 views (`base.html`, `profile.html`, `upload.html`, `stand.html`) including `@media print` sheet styling and drag-and-drop upload controls.
 
 ## Melody Isolation, Engraving, and Stand UI Upgrade
 
