@@ -89,6 +89,15 @@ def process_melody_data(
     interval = TRANSPOSITION_SEMITONES[horn_type]
     grid_fraction = SIXTEENTH_NOTE if quantization_grid == "sixteenth" else 0.5
     grid_seconds = 60.0 / float(bpm) * grid_fraction
+    quarter_notes_per_measure = {"4/4": 4.0, "3/4": 3.0, "6/8": 3.0}[
+        time_signature
+    ]
+    measure_seconds = 60.0 / float(bpm) * quarter_notes_per_measure
+    max_melodic_duration = (
+        measure_seconds * 1.5
+        if enforce_range
+        else float("inf")
+    )
     validated_events: list[dict[str, Any]] = []
 
     for index, event in enumerate(note_events):
@@ -129,8 +138,32 @@ def process_melody_data(
             }
         )
 
-    measure_beats = 4.0 if time_signature == "4/4" else 3.0
-    measure_seconds = 60.0 / float(bpm) * measure_beats
+    active_global_shift = 0
+    if global_octave_shift is not None:
+        if isinstance(global_octave_shift, bool) or not isinstance(global_octave_shift, int):
+            raise TypeError("global_octave_shift must be an integer or None.")
+        active_global_shift = global_octave_shift
+    elif enforce_range and validated_events:
+        all_transposed = [item["pitch"] + interval for item in validated_events]
+        out_of_range = sum(
+            pitch < lowest_pitch or pitch > highest_pitch
+            for pitch in all_transposed
+        )
+        if out_of_range / len(all_transposed) > 0.30:
+            center_pitch = 0.5 * (lowest_pitch + highest_pitch)
+            active_global_shift = min(
+                (-2, -1, 0, 1, 2),
+                key=lambda k: (
+                    sum(
+                        (pitch + 12 * k) < lowest_pitch
+                        or (pitch + 12 * k) > highest_pitch
+                        for pitch in all_transposed
+                    ),
+                    abs(k),
+                    sum(abs((pitch + 12 * k) - center_pitch) for pitch in all_transposed),
+                ),
+            )
+
     phrases = _group_phrases(validated_events, measure_seconds)
     processed_notes: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
