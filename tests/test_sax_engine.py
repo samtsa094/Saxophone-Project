@@ -96,6 +96,21 @@ class ProcessMelodyDataTests(unittest.TestCase):
         self.assertEqual(processed["start"], 0.125)
         self.assertEqual(processed["duration"], 0.125)
 
+    def test_clamps_very_long_melodic_duration_to_1_5_measures(self) -> None:
+        result = process_melody_data(
+            [event(69, start=1.729, duration=7.875)],
+            "Alto",
+            "Intermediate",
+            False,
+            bpm=156.2,
+            time_signature="4/4",
+        )
+
+        durations = [note["duration"] for note in result["processed_notes"]]
+        self.assertTrue(durations)
+        self.assertTrue(all(duration <= 2.307 for duration in durations))
+        self.assertGreater(len(durations), 1)
+
     def test_three_four_measure_length_is_used_for_phrase_grouping(self) -> None:
         result = process_melody_data(
             [

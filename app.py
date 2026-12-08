@@ -280,6 +280,15 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 score["key_signature"] = estimate_key_signature(
                     score["processed_notes"]
                 )
+                if track_id == "lead":
+                    score["processed_notes"] = [
+                        note
+                        for note in score["processed_notes"]
+                        if float(note["duration"]) <= 2.0
+                    ]
+                    score["summary_stats"]["total_notes"] = len(
+                        score["processed_notes"]
+                    )
                 track_scores[track_id] = score
 
             selected_track = voice_preference

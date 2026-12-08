@@ -3,7 +3,6 @@
 import math
 from collections.abc import Mapping, Sequence
 from numbers import Real
-from statistics import median
 from typing import Any
 
 
@@ -83,6 +82,7 @@ def _normalize_events(
             duration = float(duration)
         if start < 0 or duration <= 0:
             raise ValueError(f"Note event {index} must have positive timing.")
+        duration = min(duration, 2.0)
 
         strength = strengths[index]
         if duration < min_duration or strength < velocity_threshold:
@@ -193,113 +193,6 @@ def _choose_voice(
     return max(candidates, key=score)
 
 
-def _build_global_contour(
-    events: Sequence[dict[str, Any]],
-    slices: Sequence[tuple[float, float]],
-) -> list[dict[str, Any]]:
-    """Choose a low-leap lead trajectory across the full note timeline."""
-    if not slices:
-        return []
-
-    dp: list[dict[tuple[int, int], tuple[float, tuple[int, int] | None]]] = []
-    states_by_slice: list[list[dict[str, Any]]] = []
-
-    for start, end in slices:
-        midpoint = (start + end) / 2.0
-        active = [
-            event for event in events
-            if event["start"] <= midpoint < event["start"] + event["duration"]
-        ]
-        unique: dict[tuple[int, int], dict[str, Any]] = {}
-        for event in active:
-            unique[(event["_source_index"], event["pitch"])] = event
-        candidates = list(unique.values())
-        states_by_slice.append(candidates)
-        current: dict[tuple[int, int], tuple[float, tuple[int, int] | None]] = {}
-
-        for candidate in candidates:
-            state = (candidate["_source_index"], candidate["pitch"])
-            tessitura = (candidate["pitch"] - 65.0) / 14.0
-            velocity = _velocity_strength(candidate["velocity"], 0)
-            emission = (
-                1.2 * velocity
-                + 0.4 * math.log1p(candidate["duration"])
-                - 0.35 * tessitura * tessitura
-            )
-
-            if not dp or not dp[-1]:
-                current[state] = (emission, None)
-                continue
-
-            best_score = -math.inf
-            best_previous = None
-            for previous_state, (previous_score, _backpointer) in dp[-1].items():
-                previous_source, previous_pitch = previous_state
-                distance = abs(candidate["pitch"] - previous_pitch)
-                if distance == 0:
-                    transition = 0.3
-                elif distance <= 2:
-                    transition = 0.1
-                elif distance <= 7:
-                    transition = -0.08 * (distance - 2)
-                elif distance <= 12:
-                    transition = -0.5 - 0.15 * (distance - 7)
-                else:
-                    transition = -1.5 - 0.35 * ((distance - 12) ** 2)
-                if candidate["_source_index"] == previous_source:
-                    transition += 1.6
-
-                score = previous_score + emission + transition
-                if score > best_score:
-                    best_score = score
-                    best_previous = previous_state
-            current[state] = (best_score, best_previous)
-        dp.append(current)
-
-    if not dp or not dp[-1]:
-        return []
-    final_state = max(dp[-1], key=lambda state: dp[-1][state][0])
-    chosen: list[dict[str, Any] | None] = [None] * len(slices)
-
-    for slice_index in range(len(slices) - 1, -1, -1):
-        if final_state is None:
-            break
-        candidate = next(
-            (
-                item for item in states_by_slice[slice_index]
-                if (item["_source_index"], item["pitch"]) == final_state
-            ),
-            None,
-        )
-        chosen[slice_index] = candidate
-        if slice_index > 0:
-            final_state = dp[slice_index].get(final_state, (0.0, None))[1]
-
-    result: list[dict[str, Any]] = []
-    for (start, end), candidate in zip(slices, chosen):
-        if candidate is None:
-            continue
-        segment = dict(candidate)
-        segment["start"] = start
-        segment["duration"] = end - start
-        result.append(segment)
-
-    collapsed: list[dict[str, Any]] = []
-    for segment in result:
-        if (
-            collapsed
-            and collapsed[-1]["pitch"] == segment["pitch"]
-            and abs(collapsed[-1]["start"] + collapsed[-1]["duration"] - segment["start"]) < 1e-4
-        ):
-            collapsed[-1]["duration"] = round(
-                segment["start"] + segment["duration"] - collapsed[-1]["start"],
-                6,
-            )
-        else:
-            collapsed.append(segment)
-    return collapsed
-
-
 def _append_segment(
     output: list[dict[str, Any]],
     source: dict[str, Any],
@@ -308,6 +201,7 @@ def _append_segment(
 ) -> None:
     if output and (
         output[-1]["_source_index"] == source["_source_index"]
+        and float(output[-1].get("duration", 0.0)) < 2.0
         and abs(output[-1]["start"] + output[-1]["duration"] - start) < 1e-6
     ):
         output[-1]["duration"] = round(end - output[-1]["start"], 6)
@@ -322,18 +216,16 @@ def _append_segment(
 
 def _clean_lead_outline(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Remove isolated register splatter and merge repeated contour fragments."""
-    if len(notes) < 3:
-        return notes
-
-    cleaned = [dict(note) for note in notes]
-    for index in range(1, len(cleaned) - 1):
+    cleaned: list[dict[str, Any]] = []
+    for note in notes:
+        duration = float(note["duration"])
+        if duration > 2.0:
+            continue
+        cleaned.append(dict(note))
+    for index in range(1, len(cleaned)):
         previous_pitch = cleaned[index - 1]["pitch"]
         current_pitch = cleaned[index]["pitch"]
-        next_pitch = cleaned[index + 1]["pitch"]
-        if (
-            abs(current_pitch - previous_pitch) > 12
-            and abs(next_pitch - previous_pitch) <= 5
-        ):
+        if abs(current_pitch - previous_pitch) > 12:
             cleaned[index]["pitch"] = previous_pitch
 
     merged: list[dict[str, Any]] = []
@@ -356,142 +248,6 @@ def _clean_lead_outline(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         else:
             merged.append(note)
     return merged
-
-
-def _build_viterbi_contour(
-    events: Sequence[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Find the most continuous plausible melody path across the full timeline."""
-    if not events:
-        return []
-
-    start = min(float(event["start"]) for event in events)
-    end = max(
-        float(event["start"]) + float(event["duration"])
-        for event in events
-    )
-    step = 0.080
-    durations = [
-        float(event["duration"])
-        for event in events
-        if float(event["duration"]) > 0
-    ]
-    local_duration_median = median(durations) if durations else 0.25
-    velocities = [
-        _velocity_strength(event["velocity"], index)
-        for index, event in enumerate(events)
-    ]
-    local_velocity_median = median(velocities) if velocities else 0.5
-
-    bins = []
-    cursor = start
-    while cursor < end:
-        bins.append((cursor, min(end, cursor + step)))
-        cursor += step
-
-    dp: list[dict[int, tuple[float, int | None]]] = []
-    for bin_start, bin_end in bins:
-        midpoint = (bin_start + bin_end) / 2.0
-        active = [
-            event for event in events
-            if float(event["start"]) <= midpoint
-            and float(event["start"]) + float(event["duration"]) > midpoint
-        ]
-        if not active:
-            dp.append({})
-            continue
-
-        candidates: dict[int, dict[str, Any]] = {}
-        for event in active:
-            pitch = int(event["pitch"])
-            if pitch not in candidates:
-                candidates[pitch] = dict(event)
-            else:
-                existing = candidates[pitch]
-                candidates[pitch]["velocity"] = max(
-                    existing["velocity"],
-                    event["velocity"],
-                )
-                candidates[pitch]["duration"] = max(
-                    existing["duration"],
-                    event["duration"],
-                )
-
-        current: dict[int, tuple[float, int | None]] = {}
-        for pitch, event in candidates.items():
-            velocity = _velocity_strength(event["velocity"], 0)
-            tessitura = (pitch - 65.0) / 14.0
-            emission = (
-                1.2 * velocity
-                + 0.4 * math.log1p(float(event["duration"]))
-                - 0.35 * tessitura * tessitura
-            )
-            if pitch < 48:
-                emission -= 2.2
-            if pitch > 88:
-                emission -= 1.0
-            if (
-                float(event["duration"]) > 4.0 * local_duration_median
-                and velocity < local_velocity_median
-            ):
-                emission -= 1.5
-
-            if not dp or not dp[-1]:
-                current[pitch] = (emission, None)
-                continue
-
-            best_score = -math.inf
-            best_previous = None
-            for previous_pitch, (previous_score, _backpointer) in dp[-1].items():
-                distance = abs(pitch - previous_pitch)
-                if distance == 0:
-                    transition = 1.2
-                elif distance <= 2:
-                    transition = 0.6
-                elif distance <= 7:
-                    transition = -0.15 * (distance - 2)
-                elif distance <= 12:
-                    transition = -0.7 - 0.2 * (distance - 7)
-                else:
-                    transition = -2.0 - 0.35 * ((distance - 12) ** 2)
-                score = previous_score + emission + transition
-                if score > best_score:
-                    best_score = score
-                    best_previous = previous_pitch
-            current[pitch] = (best_score, best_previous)
-        dp.append(current)
-
-    if not dp or not dp[-1]:
-        return []
-
-    pitch = max(dp[-1], key=lambda candidate: dp[-1][candidate][0])
-    chosen: list[int | None] = [None] * len(bins)
-    for bin_index in range(len(bins) - 1, -1, -1):
-        if pitch is None:
-            break
-        chosen[bin_index] = pitch
-        pitch = dp[bin_index].get(pitch, (0.0, None))[1]
-
-    result: list[dict[str, Any]] = []
-    for (bin_start, bin_end), pitch in zip(bins, chosen):
-        if pitch is None:
-            continue
-        if result and result[-1]["pitch"] == pitch:
-            result[-1]["duration"] = round(
-                bin_end - result[-1]["start"],
-                6,
-            )
-            continue
-        result.append(
-            {
-                "id": f"viterbi-{len(result)}",
-                "pitch": pitch,
-                "start": round(bin_start, 6),
-                "duration": round(bin_end - bin_start, 6),
-                "velocity": 0.8,
-            }
-        )
-    return _clean_lead_outline(result)
 
 
 def extract_monophonic_skyline(

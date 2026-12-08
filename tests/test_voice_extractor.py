@@ -1,6 +1,7 @@
 import unittest
 
 from utils.voice_extractor import (
+    _clean_lead_outline,
     cluster_onsets,
     extract_monophonic_skyline,
 )
@@ -93,6 +94,43 @@ class VoiceExtractorTests(unittest.TestCase):
         pitches = [note["pitch"] for note in lead]
         self.assertIn(64, pitches)
         self.assertLess(pitches.count(67), 2)
+
+    def test_lead_cleaner_prevents_adjacent_octave_splatter(self) -> None:
+        cleaned = _clean_lead_outline(
+            [
+                {"pitch": 76, "start": 0.0, "duration": 0.5, "velocity": 0.8},
+                {"pitch": 81, "start": 0.5, "duration": 0.5, "velocity": 0.8},
+                {"pitch": 61, "start": 1.0, "duration": 0.5, "velocity": 0.8},
+                {"pitch": 59, "start": 1.5, "duration": 0.5, "velocity": 0.8},
+            ]
+        )
+        jumps = [
+            abs(right["pitch"] - left["pitch"])
+            for left, right in zip(cleaned, cleaned[1:])
+        ]
+        self.assertTrue(all(jump <= 12 for jump in jumps))
+
+    def test_lead_cleaner_removes_abnormally_long_segments(self) -> None:
+        cleaned = _clean_lead_outline(
+            [
+                {"pitch": 81, "start": 1.729, "duration": 7.875, "velocity": 0.8},
+                {"pitch": 81, "start": 9.604, "duration": 0.384, "velocity": 0.8},
+            ]
+        )
+        self.assertEqual(
+            [note["pitch"] for note in cleaned],
+            [81],
+        )
+
+    def test_extractor_clamps_raw_event_duration_before_voice_slicing(self) -> None:
+        lead, _harmony = extract_monophonic_skyline(
+            [
+                event(81, 1.729, 7.875),
+                event(69, 9.604, 0.384),
+            ]
+        )
+
+        self.assertTrue(all(note["duration"] <= 2.0 for note in lead))
 
     def test_lead_outline_suppresses_isolated_register_splatter(self) -> None:
         lead, _harmony = extract_monophonic_skyline(

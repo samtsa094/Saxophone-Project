@@ -77,6 +77,7 @@
       return;
     }
     const beatSeconds = window.scoreRenderData.beatSeconds;
+    const beatsPerMeasure = window.scoreRenderData.beatsPerMeasure || 4;
     const tolerance = 1e-6;
     const firstBeat = Math.max(
       0,
@@ -93,7 +94,7 @@
         beat * beatSeconds - playbackPosition
       );
       const clickTime = startTime + offset / speed;
-      click.frequency.value = beat % 4 === 0 ? 1200 : 850;
+      click.frequency.value = beat % beatsPerMeasure === 0 ? 1200 : 850;
       gain.gain.setValueAtTime(0.08, clickTime);
       gain.gain.exponentialRampToValueAtTime(0.001, clickTime + 0.035);
       click.connect(gain);

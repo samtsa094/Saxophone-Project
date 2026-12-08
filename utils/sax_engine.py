@@ -88,6 +88,13 @@ def process_melody_data(
     interval = TRANSPOSITION_SEMITONES[horn_type]
     grid_fraction = SIXTEENTH_NOTE if quantization_grid == "sixteenth" else 0.5
     grid_seconds = 60.0 / float(bpm) * grid_fraction
+    measure_beats = 4.0 if time_signature == "4/4" else 3.0
+    measure_seconds = 60.0 / float(bpm) * measure_beats
+    max_melodic_duration = (
+        measure_seconds * 1.5
+        if enforce_range
+        else float("inf")
+    )
     validated_events: list[dict[str, Any]] = []
 
     for index, event in enumerate(note_events):
@@ -128,8 +135,6 @@ def process_melody_data(
             }
         )
 
-    measure_beats = 4.0 if time_signature == "4/4" else 3.0
-    measure_seconds = 60.0 / float(bpm) * measure_beats
     phrases = _group_phrases(validated_events, measure_seconds)
     processed_notes: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -220,8 +225,22 @@ def process_melody_data(
                 octave_shifts += 1
             isolated_shifts += int(isolated_shift)
 
-            processed_note = dict(event)
-            processed_note.update(
+            quantized_duration = max(
+                grid_seconds,
+                _quantize(item["duration"], grid_seconds),
+            )
+            duration_chunks = [quantized_duration]
+            if quantized_duration > max_melodic_duration:
+                duration_chunks = []
+                remaining = quantized_duration
+                while remaining > max_melodic_duration:
+                    duration_chunks.append(round(max_melodic_duration, 6))
+                    remaining -= max_melodic_duration
+                if remaining >= grid_seconds - 1e-6:
+                    duration_chunks.append(round(remaining, 6))
+            for chunk_index, chunk_duration in enumerate(duration_chunks):
+                processed_note = dict(event)
+                processed_note.update(
                 {
                     "id": note_id,
                     "pitch": adjusted_pitch,
@@ -229,10 +248,7 @@ def process_melody_data(
                     "transposed_pitch": transposed_pitch,
                     "range_adjusted_pitch": adjusted_pitch,
                     "start": _quantize(item["start"], grid_seconds),
-                    "duration": max(
-                        grid_seconds,
-                        _quantize(item["duration"], grid_seconds),
-                    ),
+                    "duration": chunk_duration,
                     "velocity": item["velocity"],
                     "shifted_up": shifted_up,
                     "shifted_down": shifted_down,
@@ -241,8 +257,15 @@ def process_melody_data(
                     "phrase_shifted_down": phrase_note_shifted_down,
                     "phrase_id": str(phrase_index),
                 }
-            )
-            processed_notes.append(processed_note)
+                )
+                if chunk_index > 0:
+                    processed_note["id"] = f"{note_id}@{chunk_index}"
+                    processed_note["start"] = round(
+                        _quantize(item["start"], grid_seconds)
+                        + sum(duration_chunks[:chunk_index]),
+                        6,
+                    )
+                processed_notes.append(processed_note)
 
     return {
         "processed_notes": processed_notes,

@@ -94,9 +94,11 @@
     const beatSeconds = 60 / bpm;
     const meter = METER_CONFIGS[scoreData.time_signature] || METER_CONFIGS["4/4"];
     const measureSlots = meter.measureSlots;
-    const sourceNotes = [...(scoreData.processed_notes || [])].sort(
-      (left, right) => left.start - right.start || right.velocity - left.velocity
-    );
+    const sourceNotes = [...(scoreData.processed_notes || [])]
+      .filter((note) => Number(note.duration) <= 2.0)
+      .sort(
+        (left, right) => left.start - right.start || right.velocity - left.velocity
+      );
     const strongestByOnset = new Map();
     for (const note of sourceNotes) {
       const onsetSlot = Math.max(0, Math.round(note.start / beatSeconds * 4));
@@ -119,6 +121,13 @@
       let remaining = Math.max(
         1,
         Math.round(note.duration / beatSeconds * 4)
+      );
+      remaining = Math.min(
+        remaining,
+        Math.max(
+          1,
+          Math.round(2.0 / beatSeconds * 4)
+        )
       );
       let noteCursor = cursor;
       while (remaining > 0) {
@@ -282,7 +291,7 @@
       const measureEntries = timeline.entries.filter(
         (entry) => entry.startSlot >= measureStart && entry.startSlot < measureEnd
       );
-      const voice = new Voice("4/4");
+      const voice = new Voice(timeSignature);
       voice.setMode(Voice.Mode.SOFT);
       const entryNotes = [];
 
@@ -335,6 +344,7 @@
             duration: scoreEvent.duration,
             x: vexNote.getAbsoluteX(),
             rowTop: staveY - 11,
+            measureIndex,
             element: svgElement,
             note: vexNote,
             chordIndex: eventIndex,
@@ -381,6 +391,12 @@
         if (segments[index - 1].rowTop !== segments[index].rowTop) {
           continue;
         }
+        if (
+          typeof segments[index - 1].measureIndex === "number"
+          && segments[index].measureIndex !== segments[index - 1].measureIndex
+        ) {
+          continue;
+        }
         new StaveTie({
           first_note: segments[index - 1].note,
           last_note: segments[index].note,
@@ -398,6 +414,7 @@
           previous.pitch === current.pitch
           && Math.abs(previous.start + previous.duration - current.start) < 0.001
           && previous.rowTop === current.rowTop
+          && previous.measureIndex === current.measureIndex
         ) {
           new StaveTie({
             first_note: previous.note,
@@ -417,7 +434,7 @@
         label.className = "score-label";
         label.textContent = note.pitch > previousPitch ? "Scoop" : "Fall";
         label.style.left = `${note.x + 8}px`;
-        label.style.top = "8px";
+        label.style.top = `${Math.max(8, note.rowTop - 16)}px`;
         container.appendChild(label);
       });
     }
@@ -434,6 +451,7 @@
       width,
       lineCount,
       beatSeconds: timeline.beatSeconds,
+      beatsPerMeasure: (METER_CONFIGS[timeSignature] || METER_CONFIGS["4/4"]).beatsPerMeasure,
     };
     viewport.scrollLeft = 0;
     viewport.scrollTop = 0;
