@@ -127,6 +127,20 @@ class ProcessMelodyDataTests(unittest.TestCase):
         self.assertEqual(result["time_signature"], "3/4")
         self.assertEqual(result["summary_stats"]["phrases_processed"], 1)
 
+    def test_six_eight_duration_limit_uses_six_eighth_note_measure(self) -> None:
+        result = process_melody_data(
+            [event(69, duration=7.0)],
+            "Alto",
+            "Intermediate",
+            False,
+            bpm=120,
+            time_signature="6/8",
+        )
+
+        durations = [note["duration"] for note in result["processed_notes"]]
+        self.assertAlmostEqual(sum(durations), 7.0)
+        self.assertTrue(all(duration <= 2.25 for duration in durations))
+
     def test_summary_counts_notes_shifts_and_warnings(self) -> None:
         result = process_melody_data(
             [event(47), event(60, 0.25), event(62, 0.5), event(64, 0.75)],
@@ -248,6 +262,33 @@ class ProcessMelodyDataTests(unittest.TestCase):
 
         self.assertEqual(result["processed_notes"], [])
         self.assertEqual(result["summary_stats"]["total_notes"], 0)
+
+    def test_global_octave_pre_alignment_centers_low_concert_melody(self) -> None:
+        result = process_melody_data(
+            [
+                event(42, start=0.0, duration=0.5),
+                event(44, start=0.5, duration=0.5),
+                event(46, start=1.0, duration=0.5),
+            ],
+            "Alto",
+            "Intermediate",
+            False,
+        )
+
+        self.assertEqual(result["global_octave_shift"], 1)
+        self.assertEqual([note["pitch"] for note in result["processed_notes"]], [63, 65, 67])
+
+    def test_explicit_global_octave_shift_overrides_auto_alignment(self) -> None:
+        result = process_melody_data(
+            [event(64, start=0.0, duration=0.5)],
+            "Alto",
+            "Intermediate",
+            False,
+            global_octave_shift=-1,
+        )
+
+        self.assertEqual(result["global_octave_shift"], -1)
+        self.assertEqual(result["processed_notes"][0]["pitch"], 61)
 
 
 if __name__ == "__main__":

@@ -91,9 +91,9 @@ class AudioProcessorTests(unittest.TestCase):
             "filtered.wav",
             90.0,
             3200.0,
-            0.58,
-            0.34,
-            180.0,
+            0.45,
+            0.26,
+            75.0,
         )
         self.assertEqual(len(events), len(DEMO_EVENTS))
         self.assertEqual(source, "transcribed")
@@ -152,6 +152,82 @@ class AudioProcessorTests(unittest.TestCase):
         )
         self.assertIs(type(note_events[0]["pitch"]), int)
         self.assertIs(type(note_events[0]["start"]), float)
+
+    def test_bpm_clusters_polyphonic_chord_jitter_and_returns_clean_tempo(self) -> None:
+        events = [
+            {"start": 0.01, "velocity": 92},
+            {"start": 0.02, "velocity": 36},
+            {"start": 0.44, "velocity": 63},
+            {"start": 0.50, "velocity": 89},
+            {"start": 0.99, "velocity": 67},
+            {"start": 1.00, "velocity": 99},
+            {"start": 1.50, "velocity": 92},
+            {"start": 1.52, "velocity": 40},
+            {"start": 2.00, "velocity": 101},
+            {"start": 2.50, "velocity": 82},
+            {"start": 3.00, "velocity": 99},
+            {"start": 3.51, "velocity": 96},
+        ]
+
+        self.assertEqual(estimate_bpm(events), 120.0)
+
+    def test_genre_style_presets_apply_when_thresholds_are_unset(self) -> None:
+        calls = []
+
+        def fake_read(
+            _path,
+            _min_freq,
+            _max_freq,
+            onset,
+            frame,
+            min_len,
+        ):
+            calls.append((onset, frame, min_len))
+            return DEMO_EVENTS
+
+        with patch("utils.audio_processor._read_audio_file", side_effect=fake_read):
+            transcribe_audio("track.wav", genre_style="Pop/Rock")
+            transcribe_audio("track.wav", genre_style="Studio")
+            transcribe_audio("track.wav", genre_style="Classical")
+
+        self.assertEqual(
+            calls,
+            [
+                (0.42, 0.24, 70.0),
+                (0.44, 0.25, 75.0),
+                (0.45, 0.26, 75.0),
+            ],
+        )
+
+    def test_filters_faint_raw_overtones_without_dropping_valid_notes(self) -> None:
+        from utils.audio_processor import _filter_raw_audio_artifacts
+
+        raw = [
+            {"pitch": 69, "start": 1.0, "duration": 0.4, "velocity": 95.0},
+            {"pitch": 88, "start": 1.01, "duration": 0.2, "velocity": 32.0},
+            {"pitch": 69, "start": 2.0, "duration": 0.16, "velocity": 78.0},
+            {"pitch": 55, "start": 2.3, "duration": 0.15, "velocity": 18.0},
+        ]
+
+        filtered = _filter_raw_audio_artifacts(raw)
+
+        self.assertEqual([note["pitch"] for note in filtered], [69, 69])
+
+    def test_sensitivity_presets_scale_transcription_thresholds(self) -> None:
+        calls = []
+
+        def fake_read(_path, _min_freq, _max_freq, onset, frame, min_len):
+            calls.append((round(onset, 3), round(frame, 3), round(min_len, 1)))
+            return DEMO_EVENTS
+
+        with patch("utils.audio_processor._read_audio_file", side_effect=fake_read):
+            transcribe_audio("track.wav", genre_style="Classical", sensitivity="simple")
+            transcribe_audio("track.wav", genre_style="Classical", sensitivity="balanced")
+            transcribe_audio("track.wav", genre_style="Classical", sensitivity="dense")
+
+        self.assertGreater(calls[0][0], calls[1][0])
+        self.assertGreater(calls[1][0], calls[2][0])
+        self.assertGreater(calls[0][2], calls[2][2])
 
 
 if __name__ == "__main__":

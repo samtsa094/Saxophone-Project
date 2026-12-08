@@ -25,15 +25,18 @@
       <div>
         <h2 id="score-heading">Digital music stand</h2>
         <p id="score-summary" class="muted">
-          {{ score_data.summary_stats.total_notes }} notes · {{ score_data.bpm }} BPM
+          {{ score_data.summary_stats.total_notes }} notes · {{ score_data.bpm | round(0) | int }} BPM
         </p>
         <p id="playback-status" class="muted" role="status" aria-live="polite"></p>
-        <p class="muted">{{ score_data.time_signature or "4/4" }} · {{ score_data.bpm }} BPM</p>
+        <p id="score-meter-summary" class="muted">{{ score_data.time_signature or "4/4" }} · {{ score_data.bpm | round(0) | int }} BPM</p>
       </div>
-      <button id="play-toggle" type="button" aria-pressed="false">Play</button>
-      <button id="range-warning-open" type="button" {% if not score_data.warnings %}disabled{% endif %}>
-        Range warnings ({{ score_data.summary_stats.range_warnings_generated }})
-      </button>
+      <div class="stand-actions">
+        <button id="play-toggle" type="button" aria-pressed="false">Play</button>
+        <button id="range-warning-open" class="btn-secondary" type="button" {% if not score_data.warnings %}disabled{% endif %}>
+          Range warnings ({{ score_data.summary_stats.range_warnings_generated }})
+        </button>
+        <button id="print-score" class="btn-secondary" type="button">Print Score</button>
+      </div>
     </div>
 
     {% if score_data.tracks %}
@@ -65,6 +68,52 @@
         <input id="metronome-enabled" type="checkbox">
         Metronome
       </label>
+      <button id="click-mode-toggle" type="button" class="btn-secondary btn-compact" aria-pressed="false">
+        Note click: Seek
+      </button>
+    </div>
+
+    <div class="stand-toolbar" aria-label="Tempo, meter, octave, and practice loop controls">
+      <div class="toolbar-group">
+        <label for="bpm-input">BPM</label>
+        <input id="bpm-input" class="compact-input" type="number" min="40" max="240" step="1" value="{{ score_data.bpm | round(0) | int }}">
+        <button id="apply-bpm" type="button" class="btn-secondary btn-compact">Apply</button>
+        <button id="tap-tempo" type="button" class="btn-secondary btn-compact">Tap Tempo</button>
+      </div>
+
+      <div class="toolbar-group">
+        <label for="stand-time-signature">Meter</label>
+        <select id="stand-time-signature" class="compact-input" style="width: auto;">
+          <option value="4/4" {% if (score_data.time_signature or "4/4") == "4/4" %}selected{% endif %}>4/4</option>
+          <option value="3/4" {% if score_data.time_signature == "3/4" %}selected{% endif %}>3/4</option>
+          <option value="6/8" {% if score_data.time_signature == "6/8" %}selected{% endif %}>6/8</option>
+        </select>
+      </div>
+
+      <div class="toolbar-group">
+        <span>Register</span>
+        <button id="song-octave-down" type="button" class="btn-secondary btn-compact">-1 Oct</button>
+        <button id="song-octave-up" type="button" class="btn-secondary btn-compact">+1 Oct</button>
+        <span id="global-octave-readout" class="muted">
+          {% set gshift = score_data.global_octave_shift or 0 %}
+          {{ "+%d oct"|format(gshift) if gshift > 0 else "%d oct"|format(gshift) }}
+        </span>
+      </div>
+
+      <div class="toolbar-group">
+        <label for="loop-enabled">
+          <input id="loop-enabled" type="checkbox">
+          Loop bars
+        </label>
+        <input id="loop-start-measure" class="compact-input" type="number" min="1" value="1" aria-label="Loop start measure">
+        <span class="muted">to</span>
+        <input id="loop-end-measure" class="compact-input" type="number" min="1" value="2" aria-label="Loop end measure">
+      </div>
+    </div>
+
+    <div class="scrubber-row" aria-label="Playback timeline">
+      <input id="playback-seek" class="scrubber-range" type="range" min="0" max="100" step="0.01" value="0" aria-label="Playback position">
+      <span id="playback-time" class="scrubber-time">0:00 / 0:00</span>
     </div>
     <p class="muted" id="pitch-mode">
       Playback uses the source concert pitches. The notation is written for
@@ -81,7 +130,7 @@
       <summary>Range and processing details</summary>
       <p class="muted">
         <span id="adjusted-notes-count">{{ score_data.summary_stats.range_warnings_generated }}</span> note adjustments applied.
-        Source: {{ score_data.source }}. Estimated key signature: {{ score_data.key_signature or "not enough notes to estimate" }}.
+        Source: {{ score_data.source }}. Estimated key signature: <span id="key-signature-readout">{{ score_data.key_signature or "not enough notes to estimate" }}</span>.
       </p>
       {% if score_data.detection_stats %}
         <p id="detection-summary" class="muted">
@@ -117,6 +166,7 @@
   </dialog>
 
   <script>
+    const globalSessionId = {{ session_metadata.id | tojson }};
     const globalScoreData = {{ score_data | tojson }};
     const globalGenreStyle = {{ session_metadata.genre_style | tojson }};
   </script>

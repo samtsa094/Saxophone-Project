@@ -51,6 +51,7 @@ def process_melody_data(
     enforce_range: bool = True,
     quantization_grid: str = "eighth",
     time_signature: str = "4/4",
+    global_octave_shift: int | None = None,
 ) -> dict[str, Any]:
     """Transpose and quantize notes, optionally applying saxophone range limits."""
     if horn_type not in TRANSPOSITION_SEMITONES:
@@ -88,13 +89,6 @@ def process_melody_data(
     interval = TRANSPOSITION_SEMITONES[horn_type]
     grid_fraction = SIXTEENTH_NOTE if quantization_grid == "sixteenth" else 0.5
     grid_seconds = 60.0 / float(bpm) * grid_fraction
-    measure_beats = 4.0 if time_signature == "4/4" else 3.0
-    measure_seconds = 60.0 / float(bpm) * measure_beats
-    max_melodic_duration = (
-        measure_seconds * 1.5
-        if enforce_range
-        else float("inf")
-    )
     validated_events: list[dict[str, Any]] = []
 
     for index, event in enumerate(note_events):
@@ -135,6 +129,8 @@ def process_melody_data(
             }
         )
 
+    measure_beats = 4.0 if time_signature == "4/4" else 3.0
+    measure_seconds = 60.0 / float(bpm) * measure_beats
     phrases = _group_phrases(validated_events, measure_seconds)
     processed_notes: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -145,21 +141,22 @@ def process_melody_data(
 
     for phrase_index, phrase in enumerate(phrases):
         transposed = [item["pitch"] + interval for item in phrase]
+        base_shifted = [pitch + 12 * active_global_shift for pitch in transposed]
         isolated_indices: set[int] = set()
         phrase_shift_up = False
         phrase_shift_down = False
         phrase_up_octaves = 0
         phrase_down_octaves = 0
-        pitches = list(transposed)
+        pitches = list(base_shifted)
         if enforce_range:
-            low_note_count = sum(pitch < lowest_pitch for pitch in transposed)
-            phrase_shift_up = low_note_count / len(transposed) > 0.3
+            low_note_count = sum(pitch < lowest_pitch for pitch in base_shifted)
+            phrase_shift_up = low_note_count / len(base_shifted) > 0.3
             phrase_up_octaves = (
-                max(1, math.ceil((lowest_pitch - min(transposed)) / 12))
+                max(1, math.ceil((lowest_pitch - min(base_shifted)) / 12))
                 if phrase_shift_up
                 else 0
             )
-            pitches = [pitch + 12 * phrase_up_octaves for pitch in transposed]
+            pitches = [pitch + 12 * phrase_up_octaves for pitch in base_shifted]
             if not phrase_shift_up:
                 for note_index, pitch in enumerate(pitches):
                     if pitch < lowest_pitch:
@@ -177,9 +174,10 @@ def process_melody_data(
             if phrase_shift_down:
                 pitches = [pitch - 12 * phrase_down_octaves for pitch in pitches]
 
-        if phrase_shift_up:
+        net_phrase_octaves = active_global_shift + phrase_up_octaves - phrase_down_octaves
+        if net_phrase_octaves > 0:
             phrase_shifts_up += 1
-        if phrase_shift_down:
+        elif net_phrase_octaves < 0:
             phrase_shifts_down += 1
 
         for note_index, item in enumerate(phrase):
@@ -190,21 +188,21 @@ def process_melody_data(
             shifted_up = adjusted_pitch > transposed_pitch
             shifted_down = adjusted_pitch < transposed_pitch
             isolated_shift = note_index in isolated_indices
-            phrase_note_shifted_up = phrase_up_octaves > 0
-            phrase_note_shifted_down = phrase_down_octaves > 0
+            phrase_note_shifted_up = net_phrase_octaves > 0
+            phrase_note_shifted_down = net_phrase_octaves < 0
             note_id = str(event.get("id", item["index"]))
             if shifted_up or shifted_down:
                 if phrase_note_shifted_up:
                     warning_type = "phrase_shifted_up"
                     message = (
                         f"Phrase {phrase_index + 1} was moved up "
-                        f"{phrase_up_octaves} octave(s) to fit the selected range."
+                        f"{net_phrase_octaves} octave(s) to fit the selected range."
                     )
                 elif phrase_note_shifted_down:
                     warning_type = "phrase_shifted_down"
                     message = (
                         f"Phrase {phrase_index + 1} was moved down "
-                        f"{phrase_down_octaves} octave(s) to fit the selected range."
+                        f"{abs(net_phrase_octaves)} octave(s) to fit the selected range."
                     )
                 else:
                     warning_type = "isolated_shift"
@@ -288,4 +286,5 @@ def process_melody_data(
         "warnings": warnings,
         "bpm": float(bpm),
         "time_signature": time_signature,
+        "global_octave_shift": active_global_shift,
     }

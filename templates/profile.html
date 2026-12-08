@@ -53,6 +53,22 @@
     </form>
   </section>
 
+  {% if recent_sessions %}
+    <section class="card" style="margin-top: 1.5rem;" aria-labelledby="recent-sessions-heading">
+      <h2 id="recent-sessions-heading">Recent sessions</h2>
+      <ul class="recent-sessions">
+        {% for recent in recent_sessions %}
+          <li>
+            <a href="{{ url_for('session_view', session_id=recent.id) }}">
+              <span>{{ recent.title }}</span>
+              <small>{{ recent.horn_type }} · {{ recent.genre_style }} · {{ recent.time_signature }} · {{ recent.bpm | round(0) | int }} BPM</small>
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
   <script>
     const hornType = document.getElementById("horn-type");
     const skillLevels = document.querySelectorAll('input[name="skill_level"]');

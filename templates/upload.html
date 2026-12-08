@@ -34,14 +34,18 @@
           Audio or MIDI file (MP3, WAV, M4A, FLAC, OGG, AAC, AIFF, OPUS,
           WMA, or MIDI; 25 MB max)
         </label>
-        <input
-          class="file-input"
-          id="audio-file"
-          name="audio_file"
-          type="file"
-          accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.aiff,.aif,.opus,.wma,.mid,.midi"
-          required
-        >
+        <div id="drop-zone" class="drop-zone">
+          <input
+            class="file-input drop-zone-input"
+            id="audio-file"
+            name="audio_file"
+            type="file"
+            accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.aiff,.aif,.opus,.wma,.mid,.midi"
+            required
+          >
+          <span class="drop-zone-title">Drop an audio or MIDI file here, or click to browse</span>
+          <span id="selected-file-label" class="drop-zone-meta">No file selected yet</span>
+        </div>
       </div>
 
       <div class="field">
@@ -55,6 +59,21 @@
           </option>
           <option value="all_voices" {% if selected_voice == "all_voices" %}selected{% endif %}>
             Full Polyphony (Raw)
+          </option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="sensitivity">Melody note sensitivity</label>
+        <select id="sensitivity" name="sensitivity">
+          <option value="simple" {% if selected_sensitivity == "simple" %}selected{% endif %}>
+            Lead Only / Simple (suppresses decorative grace notes)
+          </option>
+          <option value="balanced" {% if (selected_sensitivity or "balanced") == "balanced" %}selected{% endif %}>
+            Balanced (Default)
+          </option>
+          <option value="dense" {% if selected_sensitivity == "dense" %}selected{% endif %}>
+            Dense / Detailed Passages (captures rapid runs like Rush E)
           </option>
         </select>
       </div>
@@ -102,12 +121,50 @@
 
   <script>
     const uploadForm = document.getElementById("upload-form");
+    const audioFileInput = document.getElementById("audio-file");
+    const dropZone = document.getElementById("drop-zone");
+    const selectedFileLabel = document.getElementById("selected-file-label");
     const submitButton = document.getElementById("submit-upload");
     const progressPanel = document.getElementById("upload-progress");
     const progressStep = document.getElementById("progress-step");
     const progressValue = document.getElementById("progress-value");
     const progressError = document.getElementById("progress-error");
     const closeProgress = document.getElementById("close-progress");
+
+    function updateSelectedFileLabel() {
+      const file = audioFileInput.files && audioFileInput.files[0];
+      if (!file) {
+        selectedFileLabel.textContent = "No file selected yet";
+        return;
+      }
+      const sizeKb = Math.max(1, Math.round(file.size / 1024));
+      selectedFileLabel.textContent = `${file.name} (${sizeKb} KB)`;
+    }
+
+    audioFileInput.addEventListener("change", updateSelectedFileLabel);
+    ["dragenter", "dragover"].forEach((eventName) => {
+      dropZone.addEventListener(eventName, (event) => {
+        event.preventDefault();
+        dropZone.classList.add("is-dragover");
+      });
+    });
+    ["dragleave", "drop"].forEach((eventName) => {
+      dropZone.addEventListener(eventName, (event) => {
+        event.preventDefault();
+        dropZone.classList.remove("is-dragover");
+      });
+    });
+    dropZone.addEventListener("drop", (event) => {
+      const droppedFiles = event.dataTransfer && event.dataTransfer.files;
+      if (droppedFiles && droppedFiles.length > 0) {
+        if (typeof DataTransfer === "function") {
+          const transfer = new DataTransfer();
+          transfer.items.add(droppedFiles[0]);
+          audioFileInput.files = transfer.files;
+        }
+        updateSelectedFileLabel();
+      }
+    });
 
     async function pollTask(statusUrl) {
       const response = await fetch(statusUrl, { headers: { Accept: "application/json" } });
